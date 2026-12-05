@@ -1,0 +1,209 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+BUYER
+SELLER
+ADMIN
+}
+
+enum OrderStatus {
+PENDING
+PAID
+SHIPPED
+DELIVERED
+CANCELLED
+}
+
+enum PaymentStatus {
+PENDING
+APPROVED
+REJECTED
+REFUNDED
+}
+
+enum ChatRole {
+USER
+ASSISTANT
+}
+
+model User {
+id String @id @default(cuid())
+email String @unique
+name String
+passwordHash String?
+image String?
+role Role @default(BUYER)
+createdAt DateTime @default(now())
+store Store?
+follows StoreFollow[]
+reviews Review[]
+orders Order[]
+conversations Conversation[]
+messages Message[]
+botMessages ChatbotMessage[]
+}
+
+model Store {
+id String @id @default(cuid())
+name String
+slug String @unique
+description String?
+logoUrl String?
+ownerId String @unique
+owner User @relation(fields: [ownerId], references: [id])
+products Product[]
+followers StoreFollow[]
+conversations Conversation[]
+createdAt DateTime @default(now())
+}
+
+model StoreFollow {
+userId String
+storeId String
+user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+createdAt DateTime @default(now())
+
+@@id([userId, storeId])
+}
+
+model Category {
+id String @id @default(cuid())
+name String @unique
+slug String @unique
+products Product[]
+}
+
+model Product {
+id String @id @default(cuid())
+name String
+description String
+price Decimal @db.Decimal(10, 2)
+stock Int @default(0)
+active Boolean @default(true)
+storeId String
+categoryId String
+store Store @relation(fields: [storeId], references: [id])
+category Category @relation(fields: [categoryId], references: [id])
+images ProductImage[]
+reviews Review[]
+orderItems OrderItem[]
+conversations Conversation[]
+createdAt DateTime @default(now())
+
+@@index([storeId])
+@@index([categoryId])
+}
+
+model ProductImage {
+id String @id @default(cuid())
+url String
+publicId String
+position Int @default(0)
+productId String
+product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+@@index([productId])
+}
+
+model Review {
+id String @id @default(cuid())
+rating Int
+comment String?
+userId String
+productId String
+orderItemId String @unique
+user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+orderItem OrderItem @relation(fields: [orderItemId], references: [id])
+createdAt DateTime @default(now())
+
+@@unique([userId, productId])
+@@index([productId])
+}
+
+model Order {
+id String @id @default(cuid())
+userId String
+status OrderStatus @default(PENDING)
+total Decimal @db.Decimal(10, 2)
+user User @relation(fields: [userId], references: [id])
+items OrderItem[]
+payment Payment?
+createdAt DateTime @default(now())
+
+@@index([userId])
+}
+
+model OrderItem {
+id String @id @default(cuid())
+orderId String
+productId String
+quantity Int
+unitPrice Decimal @db.Decimal(10, 2)
+order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+product Product @relation(fields: [productId], references: [id])
+review Review?
+}
+
+model Payment {
+id String @id @default(cuid())
+orderId String @unique
+mpPreferenceId String?
+mpPaymentId String? @unique
+status PaymentStatus @default(PENDING)
+amount Decimal @db.Decimal(10, 2)
+order Order @relation(fields: [orderId], references: [id])
+createdAt DateTime @default(now())
+updatedAt DateTime @updatedAt
+}
+
+model Conversation {
+id String @id @default(cuid())
+buyerId String
+storeId String
+productId String?
+buyer User @relation(fields: [buyerId], references: [id])
+store Store @relation(fields: [storeId], references: [id])
+product Product? @relation(fields: [productId], references: [id])
+messages Message[]
+createdAt DateTime @default(now())
+
+@@unique([buyerId, storeId])
+}
+
+model Message {
+id String @id @default(cuid())
+conversationId String
+senderId String
+content String
+readAt DateTime?
+conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+sender User @relation(fields: [senderId], references: [id])
+createdAt DateTime @default(now())
+
+@@index([conversationId, createdAt])
+}
+
+model ChatbotMessage {
+id String @id @default(cuid())
+userId String
+role ChatRole
+content String
+user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+createdAt DateTime @default(now())
+
+@@index([userId, createdAt])
+}

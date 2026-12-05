@@ -1,5 +1,6 @@
-import bcrypt from "bcryptjs";
+import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { hashPassword } from "better-auth/crypto";
 import { PrismaClient, type Product } from "../src/generated/prisma/client";
 
 if (process.env.NODE_ENV === "production") {
@@ -25,19 +26,166 @@ const categories = [
 ];
 
 async function clearDatabase() {
-  await prisma.review.deleteMany();
-  await prisma.message.deleteMany();
-  await prisma.chatbotMessage.deleteMany();
-  await prisma.conversation.deleteMany();
-  await prisma.payment.deleteMany();
-  await prisma.orderItem.deleteMany();
-  await prisma.order.deleteMany();
-  await prisma.productImage.deleteMany();
-  await prisma.storeFollow.deleteMany();
-  await prisma.product.deleteMany();
-  await prisma.store.deleteMany();
-  await prisma.category.deleteMany();
-  await prisma.user.deleteMany();
+  const testUsers = await prisma.user.findMany({
+    where: { email: { endsWith: ".test" } },
+    select: { id: true, email: true },
+  });
+  const userIds = testUsers.map((user) => user.id);
+  const testEmails = testUsers.map((user) => user.email);
+  const stores = await prisma.store.findMany({
+    where: { ownerId: { in: userIds } },
+    select: { id: true },
+  });
+  const storeIds = stores.map((store) => store.id);
+  const products = await prisma.product.findMany({
+    where: { storeId: { in: storeIds } },
+    select: { id: true },
+  });
+  const productIds = products.map((product) => product.id);
+  const orders = await prisma.order.findMany({
+    where: { userId: { in: userIds } },
+    select: { id: true },
+  });
+  const orderIds = orders.map((order) => order.id);
+  const conversations = await prisma.conversation.findMany({
+    where: {
+      OR: [
+        { buyerId: { in: userIds } },
+        { storeId: { in: storeIds } },
+        { productId: { in: productIds } },
+      ],
+    },
+    select: { id: true },
+  });
+  const conversationIds = conversations.map((conversation) => conversation.id);
+
+  if (productIds.length > 0) {
+    const [externalOrderItem, externalReview] = await Promise.all([
+      prisma.orderItem.findFirst({
+        where: {
+          productId: { in: productIds },
+          order: { userId: { notIn: userIds } },
+        },
+        select: { id: true },
+      }),
+      prisma.review.findFirst({
+        where: {
+          productId: { in: productIds },
+          userId: { notIn: userIds },
+        },
+        select: { id: true },
+      }),
+    ]);
+
+    if (externalOrderItem || externalReview) {
+      throw new Error(
+        "Seed-owned products are referenced by non-test orders or reviews; refusing to delete them.",
+      );
+    }
+  }
+
+  if (storeIds.length > 0 || productIds.length > 0) {
+    const externalConversation = await prisma.conversation.findFirst({
+      where: {
+        buyerId: { notIn: userIds },
+        OR: [
+          { storeId: { in: storeIds } },
+          { productId: { in: productIds } },
+        ],
+      },
+      select: { id: true },
+    });
+
+    if (externalConversation) {
+      throw new Error(
+        "Seed-owned stores or products have conversations with non-test users; refusing to delete them.",
+      );
+    }
+  }
+
+  await prisma.review.deleteMany({
+    where: {
+      OR: [
+        { userId: { in: userIds } },
+        { productId: { in: productIds } },
+      ],
+    },
+  });
+  await prisma.message.deleteMany({
+    where: {
+      OR: [
+        { senderId: { in: userIds } },
+        { conversationId: { in: conversationIds } },
+      ],
+    },
+  });
+  await prisma.chatbotMessage.deleteMany({
+    where: { userId: { in: userIds } },
+  });
+  await prisma.conversation.deleteMany({
+    where: { id: { in: conversationIds } },
+  });
+  await prisma.payment.deleteMany({
+    where: { orderId: { in: orderIds } },
+  });
+  await prisma.orderItem.deleteMany({
+    where: { orderId: { in: orderIds } },
+  });
+  await prisma.order.deleteMany({
+    where: { id: { in: orderIds } },
+  });
+  await prisma.productImage.deleteMany({
+    where: { productId: { in: productIds } },
+  });
+  await prisma.storeFollow.deleteMany({
+    where: {
+      OR: [
+        { userId: { in: userIds } },
+        { storeId: { in: storeIds } },
+      ],
+    },
+  });
+  await prisma.product.deleteMany({
+    where: { id: { in: productIds } },
+  });
+  await prisma.store.deleteMany({
+    where: { id: { in: storeIds } },
+  });
+  await prisma.session.deleteMany({
+    where: { userId: { in: userIds } },
+  });
+  await prisma.account.deleteMany({
+    where: { userId: { in: userIds } },
+  });
+  await prisma.verification.deleteMany({
+    where: { identifier: { in: testEmails } },
+  });
+  await prisma.user.deleteMany({
+    where: { id: { in: userIds } },
+  });
+}
+
+async function createSeedUser(
+  email: string,
+  name: string,
+  role: "SELLER" | "BUYER",
+) {
+  const user = await prisma.user.create({
+    data: { email, name, role },
+  });
+  const password = await hashPassword("Test1234");
+
+  await prisma.account.create({
+    data: {
+      id: randomUUID(),
+      accountId: user.id,
+      providerId: "credential",
+      userId: user.id,
+      password,
+    },
+  });
+
+  return user;
 }
 
 async function main() {
@@ -45,46 +193,34 @@ async function main() {
 
   const categoryIds = new Map<string, string>();
   for (const category of categories) {
-    const created = await prisma.category.create({ data: category });
+    const created = await prisma.category.upsert({
+      where: { slug: category.slug },
+      create: category,
+      update: { name: category.name },
+    });
     categoryIds.set(category.slug, created.id);
   }
 
-  const passwordHashes = await Promise.all(
-    Array.from({ length: 4 }, () => bcrypt.hash("Test1234", 12)),
+  const sellerOne = await createSeedUser(
+    "ana@arcillasur.test",
+    "Ana Martínez",
+    "SELLER",
   );
-
-  const sellerOne = await prisma.user.create({
-    data: {
-      email: "ana@arcillasur.test",
-      name: "Ana Martínez",
-      passwordHash: passwordHashes[0],
-      role: "SELLER",
-    },
-  });
-  const sellerTwo = await prisma.user.create({
-    data: {
-      email: "lucas@nomadadiseno.test",
-      name: "Lucas Fernández",
-      passwordHash: passwordHashes[1],
-      role: "SELLER",
-    },
-  });
-  const buyerOne = await prisma.user.create({
-    data: {
-      email: "sofia@compras.test",
-      name: "Sofía Gómez",
-      passwordHash: passwordHashes[2],
-      role: "BUYER",
-    },
-  });
-  const buyerTwo = await prisma.user.create({
-    data: {
-      email: "mateo@compras.test",
-      name: "Mateo Ruiz",
-      passwordHash: passwordHashes[3],
-      role: "BUYER",
-    },
-  });
+  const sellerTwo = await createSeedUser(
+    "lucas@nomadadiseno.test",
+    "Lucas Fernández",
+    "SELLER",
+  );
+  const buyerOne = await createSeedUser(
+    "sofia@compras.test",
+    "Sofía Gómez",
+    "BUYER",
+  );
+  const buyerTwo = await createSeedUser(
+    "mateo@compras.test",
+    "Mateo Ruiz",
+    "BUYER",
+  );
 
   const storeOne = await prisma.store.create({
     data: {

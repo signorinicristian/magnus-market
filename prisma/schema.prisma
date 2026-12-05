@@ -93,6 +93,8 @@ description String
 price Decimal @db.Decimal(10, 2)
 stock Int @default(0)
 active Boolean @default(true)
+ratingAvg Decimal @default(0) @db.Decimal(3, 2)
+ratingCount Int @default(0)
 storeId String
 categoryId String
 store Store @relation(fields: [storeId], references: [id])

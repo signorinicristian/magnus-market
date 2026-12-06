@@ -1,5 +1,14 @@
 import type { Prisma } from "@/generated/prisma/client";
 
+export function slugify(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, "-");
+}
+
 export async function recalcProductRating(
   tx: Prisma.TransactionClient,
   productId: string,
